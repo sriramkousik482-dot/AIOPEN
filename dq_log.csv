@@ -1,0 +1,10 @@
+issue,rows_before,rows_after,rows_affected,fix
+RAW orders.csv,340249,340249,,starting point
+Mixed UTC / IST timestamps,102224,0,102224.0,"All legacy_pos rows ('Z' suffix) are UTC; +5:30 applied. Reading the raw stamp as IST would misclassify night/day for 17,710 rows."
+City spelling variants,13,4,102359.0,"trim + lowercase + map (Bangalore/BLR/bengaluru->Bengaluru, Bombay->Mumbai, Gurgaon->Gurugram, Hyd->Hyderabad); 13 spellings -> 4 cities"
+Duplicate order rows,340249,336547,3702.0,"drop_duplicates(order_id). 3,579 order dups + 123 refund-row dups. Only 1,133 are exact raw-row copies; the rest are the same order logged by both systems with timestamps differing by 5:30 until converted. Copies identical on all keys -> keeping first is safe."
+Test orders (is_test / C_TEST_QA / T-prefix),336547,335647,900.0,"removed; 917 raw test rows, of which 0 remain after de-dup (should be 0)"
+"Refunds stored as negative rows (status REFUNDED, id suffix -R)",10005,0,10005.0,"split out, sign flipped, joined to original order on order_id. Refund timestamp is always original +6 hours (so a night order's refund would land in the day band if joined on time) -> refunds attributed to the ORIGINAL order's band. Total refunded GMV Rs 3,374,553"
+Cancelled orders (no delivery),325642,316981,8661.0,excluded; analysis is on delivered orders only (per questions.md)
+Order city vs store city mismatch,0,0,0.0,"checked, none found"
+FINAL clean delivered orders,340249,316981,23268.0,"one row per delivered, non-test, de-duplicated order"

@@ -1,0 +1,13 @@
+0,1,2,3
+1,Delivered orders after cleaning (all 16 wks),"<b>316,981</b>",SELECT count(*) FROM o
+2,"Net GMV by city since launch, ranked","<b>1 Bengaluru Rs 32,123,772; 2 Mumbai Rs 29,164,027; 3 Gurugram Rs 17,017,373; 4 Hyderabad Rs 16,815,853</b>",SUM(gmv - refunded_gmv) WHERE post_launch GROUP BY city
+3,Night share of orders since launch,"<b>16.89%</b> (29,343 of 173,726)",avg(is_night) WHERE post_launch
+4,AOV (GMV): night / day,<b>Night Rs 475.08; Day Rs 575.30</b>,avg(gmv) GROUP BY is_night
+5,On-time %: night / day,<b>Night 80.31%; Day 66.58%</b> (delivered_minutes <= promised_minutes),avg(on_time) GROUP BY is_night
+6,Contribution margin per order: night / day,<b>Night Rs -21.52; Day Rs +97.17</b> (night: net rev 113.71 - rider 58.00 - pack 7.00 - store 70.23),(sum(net_rev - rider - pack) - n_stores*n_nights*2300 [night only]) / orders
+7,City with most negative night margin/order,"<b>Hyderabad Rs -52.14</b> (Gurugram -50.65, Mumbai -9.41, Bengaluru -1.77)","night rev-rider-pack minus city stores x 56 x 2300, / city night orders"
+8,Night repeat rate,"<b>85.72%</b> (7,687 of 8,968 night customers)",count(night orders >= 2) / count(night customers)
+9,Refund rate (refunded GMV / GMV): night / day,<b>Night 2.72%; Day 1.81%</b>,sum(refunded_gmv)/sum(gmv) GROUP BY is_night
+10,Duplicate order rows removed,"<b>3,702</b> (3,579 order rows + 123 refund rows; 17 of them test rows)",raw.order_id.duplicated().sum()
+11,Raw rows with UTC timestamps,"<b>102,224</b> (all legacy_pos, ending 'Z')",created_at LIKE '%Z'
+12,"Night orders per assigned user: free vs control, lift","<b>Free 0.7467 (15,754 / 21,098); Control 0.6501 (13,589 / 20,902); lift +14.86%</b>",night orders per group / assigned users per group

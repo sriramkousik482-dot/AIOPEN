@@ -1,0 +1,5 @@
+check,free_delivery,control,p_value,std_mean_diff
+city mix (chi-square),,,0.4924894781041237,
+account age at launch (days),253.617,256.569,0.008847049709197698,-0.0255
+pre-launch orders / user (8 wks),3.408,3.414,0.8256813902954211,-0.0021
+pre-launch GMV / user,1961.779,1972.911,0.5337231001392788,-0.0061
