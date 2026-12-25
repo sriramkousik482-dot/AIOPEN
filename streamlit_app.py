@@ -199,12 +199,15 @@ def load_repo_data():
     exp_results = read_csv_if_exists("exp_results.csv")
     exp_weekly = read_csv_if_exists("exp_weekly.csv")
 
-    # Normalize key column names safely
-    ts_col = pick_col(df, ["order_ts_ist", "order_time_ist", "created_at_ist", "order_ts", "created_at", "order_time"])
+    # Normalize timestamps safely
+    ts_col = pick_col(df, [
+        "order_ts_ist", "order_time_ist", "created_at_ist", "placed_at_ist",
+        "order_ts", "created_at", "order_time", "timestamp", "order_date"
+    ])
     if ts_col:
         df["order_ts_ist"] = pd.to_datetime(df[ts_col], errors="coerce")
         df["order_date"] = df["order_ts_ist"].dt.date
-        df["week_start"] = df["order_ts_ist"].dt.to_period("W").apply(lambda r: r.start_time.date())
+        df["week_start"] = df["order_ts_ist"].dt.to_period("W").apply(lambda r: r.start_time.date() if pd.notna(r) else None)
         df["order_hour_ist"] = df["order_ts_ist"].dt.hour
         df["since_launch"] = df["order_ts_ist"] >= LAUNCH_DATE
     else:
@@ -213,6 +216,7 @@ def load_repo_data():
         df["order_hour_ist"] = 1
         df["since_launch"] = True
 
+    # Hour band
     band_col = pick_col(df, ["hour_band", "band", "time_band"])
     if band_col:
         df["hour_band"] = df[band_col].astype(str)
@@ -230,13 +234,40 @@ def load_repo_data():
         grp_col = pick_col(df, ["group", "exp_group", "variant", "arm", "experiment_group"])
     df["group"] = df[grp_col].fillna("Unassigned").astype(str) if grp_col else "All"
 
-    # Standardize numeric columns
-    df["gmv"] = pd.to_numeric(df[pick_col(df, ["gmv", "order_value", "gross_amount"], df.columns[0])], errors="coerce").fillna(0.0)
-    ref_col = pick_col(df, ["refund_amount", "refund", "refunded_gmv"])
+    # GMV & Refunds
+    gmv_col = pick_col(df, ["gmv", "order_value", "gross_amount", "gmv_rs"], df.columns[0])
+    df["gmv"] = pd.to_numeric(df[gmv_col], errors="coerce").fillna(0.0)
+    ref_col = pick_col(df, ["refund_amount", "refund", "refunded_gmv", "refund_rs"])
     df["refund_amount"] = pd.to_numeric(df[ref_col], errors="coerce").fillna(0.0) if ref_col else 0.0
-    cm_col = pick_col(df, ["contribution_margin", "cm", "margin", "net_margin"])
-    df["contribution_margin"] = pd.to_numeric(df[cm_col], errors="coerce").fillna(0.0) if cm_col else 0.0
 
+    # Contribution Margin (checks parquet first, then falls back to margin_by_band_city.csv)
+    cm_col = pick_col(df, [
+        "contribution_margin", "contrib_margin", "cm", "cm_rs", "cm_per_order",
+        "margin", "margin_rs", "net_margin", "order_margin", "cm_after_store"
+    ])
+    if cm_col:
+        df["contribution_margin"] = pd.to_numeric(df[cm_col], errors="coerce").fillna(0.0)
+    elif margin_city is not None:
+        mc = margin_city.copy()
+        mc_city = pick_col(mc, ["city"])
+        mc_band = pick_col(mc, ["hour_band", "band", "time_band"])
+        mc_val = pick_col(mc, [
+            "contribution_margin", "cm", "cm_per_order", "margin_per_order",
+            "cm_rs", "margin", "net_margin", "cm_after_store", "cm_final"
+        ])
+        if mc_city and mc_band and mc_val:
+            lookup = mc[[mc_city, mc_band, mc_val]].rename(
+                columns={mc_city: "city", mc_band: "hour_band", mc_val: "_cm_lookup"}
+            )
+            df = df.merge(lookup, on=["city", "hour_band"], how="left")
+            df["contribution_margin"] = pd.to_numeric(df["_cm_lookup"], errors="coerce").fillna(0.0)
+            df.drop(columns=["_cm_lookup"], inplace=True)
+        else:
+            df["contribution_margin"] = 0.0
+    else:
+        df["contribution_margin"] = 0.0
+
+    # On-time %
     ot_col = pick_col(df, ["is_on_time", "on_time", "delivered_on_time"])
     if ot_col:
         df["is_on_time"] = df[ot_col].astype(bool)
