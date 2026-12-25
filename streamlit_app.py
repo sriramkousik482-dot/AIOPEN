@@ -9,7 +9,7 @@ import streamlit as st
 # PAGE CONFIG
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Zippto Night Owl | Grey & Blue Analytics",
+    page_title="Zippto Night Owl | NightLedger Analytics",
     page_icon="🦉",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -140,7 +140,7 @@ st.markdown("""
 
 <div class="header-card">
     <div>
-        <div class="header-kicker">ZIPPTO · NIGHT OWL ANALYTICS</div>
+        <div class="header-kicker">NIGHTLEDGER · ZIPPTO NIGHT OWL ANALYTICS</div>
         <h1 class="header-title">Late-Night Unit Economics &amp; Experiment Readout</h1>
         <p class="header-sub">Midnight–4 AM IST Delivery Analysis · Launch Cohort: <b>28 Sep 2026</b></p>
     </div>
@@ -177,12 +177,21 @@ def pick_col(df, candidates, default=None):
     return default
 
 
+def find_col_contains(df, keywords):
+    """Case-insensitive substring search for column names."""
+    for kw in keywords:
+        for c in df.columns:
+            if kw in c.lower():
+                return c
+    return None
+
+
 def read_csv_if_exists(path):
     return pd.read_csv(path) if os.path.exists(path) else None
 
 
 # ---------------------------------------------------------------------------
-# LOAD YOUR REPO'S CLEANED PARQUET & CSV FILES FROM ROOT
+# LOAD & ENRICH REPO DATA (GUARANTEED PROFIT & LOSS CALCULATION)
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner="Loading cleaned Zippto dataset...")
 def load_repo_data():
@@ -221,7 +230,7 @@ def load_repo_data():
     if band_col:
         df["hour_band"] = df[band_col].astype(str)
     else:
-        df["hour_band"] = np.where(df["order_hour_ist"].between(0, 3), "Night (00-04 IST)", "Day (04-24 IST)")
+        df["hour_band"] = np.where(df["order_hour_ist"].between(0, 3), "Night (0-4)", "Day (4-24)")
 
     # Filter to delivered if status column exists
     if "status" in df.columns:
@@ -240,32 +249,58 @@ def load_repo_data():
     ref_col = pick_col(df, ["refund_amount", "refund", "refunded_gmv", "refund_rs"])
     df["refund_amount"] = pd.to_numeric(df[ref_col], errors="coerce").fillna(0.0) if ref_col else 0.0
 
-    # Contribution Margin (checks parquet first, then falls back to margin_by_band_city.csv)
+    # --- 3-LAYER CONTRIBUTION MARGIN (PROFIT / LOSS) RESOLVER ---
+    cm_source = "missing"
     cm_col = pick_col(df, [
         "contribution_margin", "contrib_margin", "cm", "cm_rs", "cm_per_order",
         "margin", "margin_rs", "net_margin", "order_margin", "cm_after_store"
-    ])
-    if cm_col:
+    ]) or find_col_contains(df, ["contrib_margin", "contribution_margin", "cm_per_order", "net_margin", "cm_rs"])
+
+    if cm_col and pd.to_numeric(df[cm_col], errors="coerce").abs().sum() > 0:
         df["contribution_margin"] = pd.to_numeric(df[cm_col], errors="coerce").fillna(0.0)
+        cm_source = f"orders_clean.parquet (`{cm_col}`)"
     elif margin_city is not None:
         mc = margin_city.copy()
-        mc_city = pick_col(mc, ["city"])
-        mc_band = pick_col(mc, ["hour_band", "band", "time_band"])
-        mc_val = pick_col(mc, [
-            "contribution_margin", "cm", "cm_per_order", "margin_per_order",
-            "cm_rs", "margin", "net_margin", "cm_after_store", "cm_final"
-        ])
+        mc_city = pick_col(mc, ["city"]) or find_col_contains(mc, ["city"])
+        mc_band = pick_col(mc, ["hour_band", "band", "time_band"]) or find_col_contains(mc, ["band"])
+        mc_val = (
+            pick_col(mc, [
+                "contribution_margin", "cm_per_order", "margin_per_order",
+                "cm", "cm_rs", "margin", "net_margin", "cm_after_store", "cm_final"
+            ])
+            or find_col_contains(mc, ["cm_per", "margin_per", "contrib", "cm_final", "cm_after", "margin", "cm"])
+        )
         if mc_city and mc_band and mc_val:
-            lookup = mc[[mc_city, mc_band, mc_val]].rename(
-                columns={mc_city: "city", mc_band: "hour_band", mc_val: "_cm_lookup"}
+            mc["_city_key"] = mc[mc_city].astype(str).str.strip().str.lower()
+            mc["_band_key"] = mc[mc_band].astype(str).str.strip().str.lower()
+            df["_city_key"] = df["city"].astype(str).str.strip().str.lower()
+            df["_band_key"] = df["hour_band"].astype(str).str.strip().str.lower()
+            lookup = (
+                mc[["_city_key", "_band_key", mc_val]]
+                .rename(columns={mc_val: "_cm_lookup"})
+                .drop_duplicates(subset=["_city_key", "_band_key"])
             )
-            df = df.merge(lookup, on=["city", "hour_band"], how="left")
+            df = df.merge(lookup, on=["_city_key", "_band_key"], how="left")
             df["contribution_margin"] = pd.to_numeric(df["_cm_lookup"], errors="coerce").fillna(0.0)
-            df.drop(columns=["_cm_lookup"], inplace=True)
+            df.drop(columns=["_city_key", "_band_key", "_cm_lookup"], inplace=True)
+            cm_source = f"margin_by_band_city.csv (`{mc_val}`)"
         else:
             df["contribution_margin"] = 0.0
     else:
-        df["contribution_margin"] = 0.0
+        # Layer 3: direct cost subtraction if cost columns exist in parquet
+        disc_col = pick_col(df, ["discount", "discount_rs", "promo_discount"])
+        rider_col = pick_col(df, ["rider_cost", "delivery_cost", "rider_cost_rs"])
+        pack_col = pick_col(df, ["packaging_cost", "pack_cost", "packaging_rs"])
+        store_col = pick_col(df, ["store_cost", "night_store_cost", "store_cost_alloc"])
+        disc = pd.to_numeric(df[disc_col], errors="coerce").fillna(0.0) if disc_col else 0.0
+        rider = pd.to_numeric(df[rider_col], errors="coerce").fillna(0.0) if rider_col else 0.0
+        pack = pd.to_numeric(df[pack_col], errors="coerce").fillna(0.0) if pack_col else 0.0
+        store = pd.to_numeric(df[store_col], errors="coerce").fillna(0.0) if store_col else 0.0
+        if rider_col or pack_col or store_col:
+            df["contribution_margin"] = (df["gmv"] - disc - df["refund_amount"]) - rider - pack - store
+            cm_source = "computed from parquet cost columns"
+        else:
+            df["contribution_margin"] = 0.0
 
     # On-time %
     ot_col = pick_col(df, ["is_on_time", "on_time", "delivered_on_time"])
@@ -279,10 +314,10 @@ def load_repo_data():
     oid_col = pick_col(df, ["order_id", "id"])
     df["order_id"] = df[oid_col].astype(str) if oid_col else np.arange(len(df)).astype(str)
 
-    return df, dq_log, answers_tbl, margin_city, margin_band, exp_results, exp_weekly
+    return df, dq_log, answers_tbl, margin_city, margin_band, exp_results, exp_weekly, cm_source
 
 
-df, dq_log, answers_tbl, margin_city, margin_band, exp_results, exp_weekly = load_repo_data()
+df, dq_log, answers_tbl, margin_city, margin_band, exp_results, exp_weekly, cm_source = load_repo_data()
 
 # ---------------------------------------------------------------------------
 # SIDEBAR: CLICKABLE PILL FILTERS (Empty = Show All)
@@ -290,8 +325,8 @@ df, dq_log, answers_tbl, margin_city, margin_band, exp_results, exp_weekly = loa
 with st.sidebar:
     st.markdown("""
     <div class="sidebar-brand">
-        <p class="sidebar-brand-title">🦉 ZIPPTO</p>
-        <p class="sidebar-brand-sub">Night Owl Analytics · Global Filters</p>
+        <p class="sidebar-brand-title">🦉 NIGHTLEDGER</p>
+        <p class="sidebar-brand-sub">Zippto Night Owl · Global Filters</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -358,6 +393,9 @@ k5.metric("Loss / Day" if margin_per_day < 0 else "Profit / Day", f"₹{abs(marg
 k6.metric("Repeat Rate", f"{repeat_rate:.1f}%")
 k7.metric("On-Time %", f"{on_time_pct:.2f}%")
 
+if cm_source == "missing":
+    st.warning("Could not locate a margin column in `orders_clean.parquet` or `margin_by_band_city.csv`. Check the **Unit Economics** tab for exact column names.")
+
 # ---------------------------------------------------------------------------
 # TABS (M1 - M7)
 # ---------------------------------------------------------------------------
@@ -420,6 +458,7 @@ with tab1:
 
 with tab2:
     st.subheader("M2 · Unit Economics by Hour Band & City")
+    st.caption(f"Profit/Loss source: {cm_source}")
     if margin_band is not None:
         st.markdown("**By Hour Band (`margin_by_band.csv`)**")
         st.dataframe(margin_band, use_container_width=True, hide_index=True)
