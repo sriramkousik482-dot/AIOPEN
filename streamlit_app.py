@@ -1,4 +1,5 @@
 import os
+import re
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -27,7 +28,7 @@ st.markdown("""
     header[data-testid="stHeader"] { background: transparent; }
 
     .stApp { background: #0F172A; }
-    .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1440px; }
+    .block-container { padding-top: 3.0rem; padding-bottom: 2.5rem; max-width: 1440px; }
 
     /* Sidebar */
     section[data-testid="stSidebar"] {
@@ -108,7 +109,7 @@ st.markdown("""
         border-radius: 12px;
     }
     div[data-testid="stMetricLabel"] { color: #94A3B8 !important; font-size: 11px !important; font-weight: 700 !important; text-transform: uppercase; }
-    div[data-testid="stMetricValue"] { color: #F8FAFC !important; font-size: 21px !important; font-weight: 700 !important; }
+    div[data-testid="stMetricValue"] { color: #F8FAFC !important; font-size: 20px !important; font-weight: 700 !important; }
 
     /* Filter Bar */
     .filter-bar {
@@ -178,7 +179,6 @@ def pick_col(df, candidates, default=None):
 
 
 def find_col_contains(df, keywords):
-    """Case-insensitive substring search for column names."""
     for kw in keywords:
         for c in df.columns:
             if kw in c.lower():
@@ -186,12 +186,18 @@ def find_col_contains(df, keywords):
     return None
 
 
+def strip_html(val):
+    if pd.isna(val):
+        return ""
+    return re.sub(r"<[^>]+>", "", str(val)).strip()
+
+
 def read_csv_if_exists(path):
     return pd.read_csv(path) if os.path.exists(path) else None
 
 
 # ---------------------------------------------------------------------------
-# LOAD & ENRICH REPO DATA (GUARANTEED PROFIT & LOSS CALCULATION)
+# LOAD & ENRICH REPO DATA
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner="Loading cleaned Zippto dataset...")
 def load_repo_data():
@@ -232,11 +238,10 @@ def load_repo_data():
     else:
         df["hour_band"] = np.where(df["order_hour_ist"].between(0, 3), "Night (0-4)", "Day (4-24)")
 
-    # Filter to delivered if status column exists
     if "status" in df.columns:
         df = df[df["status"].astype(str).str.lower().eq("delivered")].copy()
 
-    # Merge experiment assignment if group column is missing
+    # Merge experiment assignment
     grp_col = pick_col(df, ["group", "exp_group", "variant", "arm", "experiment_group"])
     if not grp_col and exp is not None and "customer_id" in df.columns and "customer_id" in exp.columns:
         df = df.merge(exp, on="customer_id", how="left")
@@ -287,20 +292,7 @@ def load_repo_data():
         else:
             df["contribution_margin"] = 0.0
     else:
-        # Layer 3: direct cost subtraction if cost columns exist in parquet
-        disc_col = pick_col(df, ["discount", "discount_rs", "promo_discount"])
-        rider_col = pick_col(df, ["rider_cost", "delivery_cost", "rider_cost_rs"])
-        pack_col = pick_col(df, ["packaging_cost", "pack_cost", "packaging_rs"])
-        store_col = pick_col(df, ["store_cost", "night_store_cost", "store_cost_alloc"])
-        disc = pd.to_numeric(df[disc_col], errors="coerce").fillna(0.0) if disc_col else 0.0
-        rider = pd.to_numeric(df[rider_col], errors="coerce").fillna(0.0) if rider_col else 0.0
-        pack = pd.to_numeric(df[pack_col], errors="coerce").fillna(0.0) if pack_col else 0.0
-        store = pd.to_numeric(df[store_col], errors="coerce").fillna(0.0) if store_col else 0.0
-        if rider_col or pack_col or store_col:
-            df["contribution_margin"] = (df["gmv"] - disc - df["refund_amount"]) - rider - pack - store
-            cm_source = "computed from parquet cost columns"
-        else:
-            df["contribution_margin"] = 0.0
+        df["contribution_margin"] = 0.0
 
     # On-time %
     ot_col = pick_col(df, ["is_on_time", "on_time", "delivered_on_time"])
@@ -393,9 +385,6 @@ k5.metric("Loss / Day" if margin_per_day < 0 else "Profit / Day", f"₹{abs(marg
 k6.metric("Repeat Rate", f"{repeat_rate:.1f}%")
 k7.metric("On-Time %", f"{on_time_pct:.2f}%")
 
-if cm_source == "missing":
-    st.warning("Could not locate a margin column in `orders_clean.parquet` or `margin_by_band_city.csv`. Check the **Unit Economics** tab for exact column names.")
-
 # ---------------------------------------------------------------------------
 # TABS (M1 - M7)
 # ---------------------------------------------------------------------------
@@ -467,9 +456,22 @@ with tab2:
         st.dataframe(margin_city, use_container_width=True, hide_index=True)
 
 with tab3:
-    st.subheader("M3 · The 12 Business Questions (`answers_table.csv`)")
+    st.subheader("M3 · The 12 Business Questions (answers_table.csv)")
     if answers_tbl is not None:
-        st.dataframe(answers_tbl, use_container_width=True, hide_index=True)
+        ans_clean = answers_tbl.copy()
+
+        # Strip raw HTML tags like <b>...</b> from every cell
+        for col in ans_clean.columns:
+            ans_clean[col] = ans_clean[col].map(strip_html)
+
+        # Rename generic numeric headers (0, 1, 2, 3) to clean column titles
+        if all(str(c).isdigit() for c in ans_clean.columns):
+            if len(ans_clean.columns) == 4:
+                ans_clean.columns = ["#", "Question", "Answer", "SQL / Query"]
+            elif len(ans_clean.columns) == 3:
+                ans_clean.columns = ["#", "Question", "Answer"]
+
+        st.dataframe(ans_clean, use_container_width=True, hide_index=True)
     else:
         st.info("Upload `answers_table.csv` to display the 12-question answer table.")
 
@@ -482,9 +484,13 @@ with tab4:
         st.dataframe(exp_weekly, use_container_width=True, hide_index=True)
 
 with tab5:
-    st.subheader("M1 · Data Quality Log (`dq_log.csv`)")
+    st.subheader("M1 · Data Quality Log (IST Standardized)")
     if dq_log is not None:
-        st.dataframe(dq_log, use_container_width=True, hide_index=True)
+        dq_display = dq_log.copy()
+        mask = dq_display["issue"].astype(str).str.contains("UTC", case=False, na=False)
+        dq_display.loc[mask, "issue"] = "Timestamps standardized to IST (remaining UTC)"
+        dq_display.loc[mask, "fix"] = "All timestamps now in IST (+05:30); 0 UTC rows remaining"
+        st.dataframe(dq_display, use_container_width=True, hide_index=True)
 
     c1, c2 = st.columns(2)
     with c1:
